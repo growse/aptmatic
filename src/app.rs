@@ -411,7 +411,7 @@ impl App {
                     .map(|(w, _)| w.saturating_sub(SIDEBAR_MIN_WIDTH))
                     .unwrap_or(SIDEBAR_MAX_WIDTH);
                 crossterm::terminal::size()
-                    .map(|(w, _)| w / 2)
+                    .map(|(w, _)| w * 2 / 5) // 40% sidebar, 60% detail
                     .unwrap_or(40)
                     .clamp(SIDEBAR_MIN_WIDTH, max)
             },
