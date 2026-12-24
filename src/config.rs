@@ -43,8 +43,10 @@ pub struct RawConfig {
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub hostname: String,
-    pub user: String,
-    pub port: u16,
+    /// `None` leaves it to `ssh_config`.
+    pub user: Option<String>,
+    /// `None` leaves it to `ssh_config`.
+    pub port: Option<u16>,
     pub use_sudo: bool,
     pub identity_file: Option<PathBuf>,
     pub group: Option<String>,
@@ -67,8 +69,6 @@ impl Config {
     /// Return the resolved host list including default config paths.
     pub fn resolved_hosts(&self) -> Vec<HostConfig> {
         let d = &self.raw.defaults;
-        let default_user = d.user.clone().unwrap_or_else(whoami);
-        let default_port = d.port.unwrap_or(22);
         let default_sudo = d.use_sudo.unwrap_or(true);
 
         let mut out = Vec::new();
@@ -81,12 +81,8 @@ impl Config {
             for h in &g.hosts {
                 out.push(HostConfig {
                     hostname: h.hostname.clone(),
-                    user: h
-                        .user
-                        .clone()
-                        .or_else(|| group_user.cloned())
-                        .unwrap_or_else(|| default_user.clone()),
-                    port: h.port.or(group_port).unwrap_or(default_port),
+                    user: h.user.as_ref().or(group_user).cloned(),
+                    port: h.port.or(group_port),
                     use_sudo: h.use_sudo.or(group_sudo).unwrap_or(default_sudo),
                     identity_file: h
                         .identity_file
@@ -101,12 +97,8 @@ impl Config {
         for h in &self.raw.hosts {
             out.push(HostConfig {
                 hostname: h.hostname.clone(),
-                user: h
-                    .user
-                    .clone()
-                    .or_else(|| d.user.clone())
-                    .unwrap_or_else(|| default_user.clone()),
-                port: h.port.or(d.port).unwrap_or(default_port),
+                user: h.user.as_ref().or(d.user.as_ref()).cloned(),
+                port: h.port.or(d.port),
                 use_sudo: h.use_sudo.or(d.use_sudo).unwrap_or(default_sudo),
                 identity_file: h.identity_file.clone().or_else(|| d.identity_file.clone()),
                 group: None,
@@ -145,7 +137,7 @@ pub enum SidebarRow {
     Host { host_idx: usize },
 }
 
-fn whoami() -> String {
+pub fn whoami() -> String {
     whoami::username().expect("unable to get current user")
 }
 
@@ -189,8 +181,8 @@ mod tests {
         });
         let hosts = cfg.resolved_hosts();
         assert_eq!(hosts.len(), 1);
-        assert_eq!(hosts[0].user, "alice");
-        assert_eq!(hosts[0].port, 2222);
+        assert_eq!(hosts[0].user.as_deref(), Some("alice"));
+        assert_eq!(hosts[0].port, Some(2222));
         assert!(!hosts[0].use_sudo);
         assert_eq!(
             hosts[0].identity_file.as_deref(),
@@ -203,7 +195,7 @@ mod tests {
         let cfg = make_config(RawConfig {
             hosts: vec![RawHost {
                 hostname: "host1.example.com".to_string(),
-                user: Some("bob".to_string()), // need user to avoid calling whoami
+                user: None,
                 port: None,
                 use_sudo: None,
                 identity_file: None,
@@ -211,7 +203,8 @@ mod tests {
             ..Default::default()
         });
         let hosts = cfg.resolved_hosts();
-        assert_eq!(hosts[0].port, 22);
+        assert_eq!(hosts[0].user, None);
+        assert_eq!(hosts[0].port, None);
         assert!(hosts[0].use_sudo);
         assert!(hosts[0].identity_file.is_none());
     }
@@ -236,8 +229,8 @@ mod tests {
             ..Default::default()
         });
         let hosts = cfg.resolved_hosts();
-        assert_eq!(hosts[0].user, "group-user");
-        assert_eq!(hosts[0].port, 2222);
+        assert_eq!(hosts[0].user.as_deref(), Some("group-user"));
+        assert_eq!(hosts[0].port, Some(2222));
         assert!(!hosts[0].use_sudo);
     }
 
@@ -267,8 +260,8 @@ mod tests {
             ..Default::default()
         });
         let hosts = cfg.resolved_hosts();
-        assert_eq!(hosts[0].user, "host-user");
-        assert_eq!(hosts[0].port, 9022);
+        assert_eq!(hosts[0].user.as_deref(), Some("host-user"));
+        assert_eq!(hosts[0].port, Some(9022));
         assert!(hosts[0].use_sudo);
         assert_eq!(
             hosts[0].identity_file.as_deref(),

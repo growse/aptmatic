@@ -5,6 +5,7 @@ mod config;
 mod gather;
 mod hostkey;
 mod ssh;
+mod sshconfig;
 mod ui;
 
 use anyhow::{Context, Result};

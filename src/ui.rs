@@ -309,6 +309,9 @@ fn render_host_detail(f: &mut Frame, app: &App, host_idx: usize, area: Rect) {
 }
 
 fn render_host_header(f: &mut Frame, h: &crate::app::HostState, area: Rect) {
+    // Settings aptmatic.toml leaves to ssh are only resolved when connecting.
+    const UNSET: &str = "(ssh config)";
+
     let block = Block::default().borders(Borders::ALL);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -324,7 +327,9 @@ fn render_host_header(f: &mut Frame, h: &crate::app::HostState, area: Rect) {
             Span::styled(
                 format!(
                     "  user: {}  port: {}  sudo: {}",
-                    h.cfg.user, h.cfg.port, h.cfg.use_sudo
+                    h.cfg.user.as_deref().unwrap_or(UNSET),
+                    h.cfg.port.map_or(UNSET.to_string(), |p| p.to_string()),
+                    h.cfg.use_sudo
                 ),
                 Style::default().fg(Color::DarkGray),
             ),

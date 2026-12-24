@@ -1,13 +1,13 @@
 use anyhow::{Context, Result, bail};
-use dirs::home_dir;
 use ssh2::{MethodType, Session};
 use std::io::Read;
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::HostConfig;
 use crate::hostkey::KnownHosts;
+use crate::sshconfig;
 
 pub struct SshSession {
     session: Session,
@@ -23,29 +23,40 @@ pub fn shell_quote(s: &str) -> String {
 impl SshSession {
     /// Connect to a host, verify its key, and authenticate.
     pub fn connect(cfg: &HostConfig) -> Result<Self> {
-        let addr = format!("{}:{}", cfg.hostname, cfg.port);
-        let tcp = TcpStream::connect(&addr).with_context(|| format!("TCP connect to {addr}"))?;
+        let target = sshconfig::resolve(cfg)?;
+        let addr = format!("{}:{}", target.hostname, target.port);
+        let tcp = TcpStream::connect((target.hostname.as_str(), target.port))
+            .with_context(|| format!("TCP connect to {addr}"))?;
         tcp.set_read_timeout(Some(std::time::Duration::from_secs(30)))?;
         tcp.set_write_timeout(Some(std::time::Duration::from_secs(30)))?;
 
         let mut session = Session::new().context("create SSH session")?;
         session.set_tcp_stream(tcp);
 
-        let known_hosts = load_known_hosts()?;
+        let known_hosts =
+            KnownHosts::load(&target.known_hosts_files).context("read known_hosts")?;
+        let (name, port) = target.known_hosts_name();
         session
             .method_pref(
                 MethodType::HostKey,
-                &known_hosts.algorithm_preference(&cfg.hostname, cfg.port),
+                &known_hosts.algorithm_preference(name, port),
             )
             .context("set host key algorithms")?;
         session
             .handshake()
             .with_context(|| format!("SSH handshake with {addr}"))?;
 
-        verify_host_key(&session, &known_hosts, &cfg.hostname, cfg.port)?;
+        verify_host_key(&session, &known_hosts, name, port)?;
 
-        authenticate(&session, &cfg.user, cfg.identity_file.as_deref())
-            .with_context(|| format!("authenticate to {addr} as {}", cfg.user))?;
+        // An identity file from aptmatic's own config goes first.
+        let key_files: Vec<&Path> = cfg
+            .identity_file
+            .iter()
+            .chain(&target.identity_files)
+            .map(PathBuf::as_path)
+            .collect();
+        authenticate(&session, &target.user, &key_files)
+            .with_context(|| format!("authenticate to {addr} as {}", target.user))?;
 
         Ok(Self { session })
     }
@@ -102,20 +113,6 @@ fn close_stdin(channel: &mut ssh2::Channel) {
     let _ = channel.send_eof();
 }
 
-/// The same files OpenSSH consults by default.
-fn load_known_hosts() -> Result<KnownHosts> {
-    let ssh_dir = home_dir()
-        .unwrap_or_else(|| PathBuf::from("/root"))
-        .join(".ssh");
-    KnownHosts::load(&[
-        ssh_dir.join("known_hosts"),
-        ssh_dir.join("known_hosts2"),
-        PathBuf::from("/etc/ssh/ssh_known_hosts"),
-        PathBuf::from("/etc/ssh/ssh_known_hosts2"),
-    ])
-    .context("read known_hosts")
-}
-
 /// Refuse to go any further unless known_hosts vouches for the server.
 fn verify_host_key(
     session: &Session,
@@ -135,14 +132,7 @@ fn verify_host_key(
         .with_context(|| format!("verify host key of {hostname}:{port}"))
 }
 
-fn authenticate(
-    session: &Session,
-    user: &str,
-    identity_file: Option<&std::path::Path>,
-) -> Result<()> {
-    let home = home_dir().unwrap_or_else(|| PathBuf::from("/root"));
-    let ssh_dir = home.join(".ssh");
-
+fn authenticate(session: &Session, user: &str, key_files: &[&Path]) -> Result<()> {
     // 1. SSH agent — ignore the return value; some libssh2 builds return Err
     //    even when a key was accepted. The only reliable signal is session.authenticated().
     let agent_result = session.userauth_agent(user);
@@ -150,22 +140,12 @@ fn authenticate(
         return Ok(());
     }
 
-    // 2. Explicitly configured identity file (unencrypted or agent-held).
-    if let Some(key) = identity_file
-        && try_pubkey_auth(session, user, key)
-    {
-        return Ok(());
-    }
-
-    // 3. Default key files (unencrypted only; use the agent for passphrase-protected keys).
+    // 2. Key files (unencrypted only; use the agent for passphrase-protected keys).
     let mut tried_keys: Vec<String> = Vec::new();
-    for name in &["id_ed25519", "id_rsa", "id_ecdsa", "id_dsa"] {
-        let key = ssh_dir.join(name);
-        if key.exists() {
-            tried_keys.push(name.to_string());
-            if try_pubkey_auth(session, user, &key) {
-                return Ok(());
-            }
+    for key in key_files.iter().filter(|k| k.exists()) {
+        tried_keys.push(key.display().to_string());
+        if try_pubkey_auth(session, user, key) {
+            return Ok(());
         }
     }
 
@@ -174,21 +154,21 @@ fn authenticate(
         Err(e) => format!("agent: {e}"),
     };
     let keys_tried = if tried_keys.is_empty() {
-        "no default key files found".to_string()
+        "no key files found".to_string()
     } else {
         format!("tried key files: {}", tried_keys.join(", "))
     };
     bail!("all authentication methods failed for user {user} ({agent_err}; {keys_tried})")
 }
 
-fn try_pubkey_auth(session: &Session, user: &str, key: &std::path::Path) -> bool {
+fn try_pubkey_auth(session: &Session, user: &str, key: &Path) -> bool {
     // Prefer an OpenSSH certificate over the plain public key if one exists.
     // Convention: private key `id_ed25519` → certificate `id_ed25519-cert.pub`.
     let stem = key.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let cert = key.with_file_name(format!("{stem}-cert.pub"));
     let pub_key = key.with_extension("pub");
 
-    let pub_ref: Option<&std::path::Path> = if cert.exists() {
+    let pub_ref: Option<&Path> = if cert.exists() {
         Some(&cert)
     } else if pub_key.exists() {
         Some(&pub_key)

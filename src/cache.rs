@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::apt::HostInfo;
-use crate::config::HostConfig;
+use crate::config::{HostConfig, whoami};
 
 /// A previously gathered `HostInfo`, persisted to disk so the TUI has
 /// something to show immediately on startup instead of a blank "gathering…"
@@ -22,7 +22,9 @@ pub type Cache = HashMap<String, CacheEntry>;
 /// Key identifying a host's cache entry independent of its position in the
 /// config file, so reordering groups/hosts doesn't invalidate the cache.
 pub fn host_key(cfg: &HostConfig) -> String {
-    format!("{}@{}:{}", cfg.user, cfg.hostname, cfg.port)
+    // Only an identifier: ssh_config may well resolve unset values differently.
+    let user = cfg.user.clone().unwrap_or_else(whoami);
+    format!("{user}@{}:{}", cfg.hostname, cfg.port.unwrap_or(22))
 }
 
 pub fn now_unix() -> u64 {
@@ -77,8 +79,8 @@ mod tests {
     fn host_cfg(hostname: &str) -> HostConfig {
         HostConfig {
             hostname: hostname.to_string(),
-            user: "alice".to_string(),
-            port: 22,
+            user: Some("alice".to_string()),
+            port: None,
             use_sudo: true,
             identity_file: None,
             group: None,
@@ -96,7 +98,7 @@ mod tests {
     #[test]
     fn host_key_differs_by_port() {
         let mut cfg = host_cfg("web1.example.com");
-        cfg.port = 2222;
+        cfg.port = Some(2222);
         assert_ne!(host_key(&cfg), host_key(&host_cfg("web1.example.com")));
     }
 

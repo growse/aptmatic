@@ -100,6 +100,12 @@ name = "databases"
 hostname = "db1.example.com"
 ```
 
+### SSH config
+
+Your OpenSSH client config (`~/.ssh/config`) applies too, so a `hostname` can be an alias defined there. aptmatic asks `ssh -G` for the result, which means `Include`, `Match` and wildcards all work. It uses `HostName`, `User`, `Port`, `IdentityFile`, `HostKeyAlias`, `UserKnownHostsFile` and `GlobalKnownHostsFile`; anything set in `aptmatic.toml` wins. If `ssh` isn't installed, OpenSSH's defaults are used.
+
+Hosts behind `ProxyJump` or `ProxyCommand` aren't supported and show an error. Other options are ignored, including `IdentityAgent`, `IdentitiesOnly` and `StrictHostKeyChecking`.
+
 ## Host key verification
 
 aptmatic checks every server against your `known_hosts` files, including hashed names, `@cert-authority` and `@revoked` entries. Hosts it can't verify are **refused**; there's no trust-on-first-use prompt, so connect with `ssh` once first.
