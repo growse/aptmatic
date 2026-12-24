@@ -100,6 +100,10 @@ name = "databases"
 hostname = "db1.example.com"
 ```
 
+## Host key verification
+
+aptmatic checks every server against your `known_hosts` files, including hashed names, `@cert-authority` and `@revoked` entries. Hosts it can't verify are **refused**; there's no trust-on-first-use prompt, so connect with `ssh` once first.
+
 ## Keybindings
 
 | Key | Action |

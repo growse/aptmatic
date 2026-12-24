@@ -1,11 +1,13 @@
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use dirs::home_dir;
-use ssh2::{CheckResult, KnownHostFileKind, Session};
+use ssh2::{MethodType, Session};
 use std::io::Read;
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::config::HostConfig;
+use crate::hostkey::KnownHosts;
 
 pub struct SshSession {
     session: Session,
@@ -28,11 +30,19 @@ impl SshSession {
 
         let mut session = Session::new().context("create SSH session")?;
         session.set_tcp_stream(tcp);
+
+        let known_hosts = load_known_hosts()?;
+        session
+            .method_pref(
+                MethodType::HostKey,
+                &known_hosts.algorithm_preference(&cfg.hostname, cfg.port),
+            )
+            .context("set host key algorithms")?;
         session
             .handshake()
             .with_context(|| format!("SSH handshake with {addr}"))?;
 
-        verify_host_key(&session, &cfg.hostname, cfg.port)?;
+        verify_host_key(&session, &known_hosts, &cfg.hostname, cfg.port)?;
 
         authenticate(&session, &cfg.user, cfg.identity_file.as_deref())
             .with_context(|| format!("authenticate to {addr} as {}", cfg.user))?;
@@ -92,42 +102,37 @@ fn close_stdin(channel: &mut ssh2::Channel) {
     let _ = channel.send_eof();
 }
 
-fn verify_host_key(session: &Session, hostname: &str, port: u16) -> Result<()> {
-    let key_data = match session.host_key() {
-        Some((k, _)) => k,
-        None => bail!("server provided no host key"),
+/// The same files OpenSSH consults by default.
+fn load_known_hosts() -> Result<KnownHosts> {
+    let ssh_dir = home_dir()
+        .unwrap_or_else(|| PathBuf::from("/root"))
+        .join(".ssh");
+    KnownHosts::load(&[
+        ssh_dir.join("known_hosts"),
+        ssh_dir.join("known_hosts2"),
+        PathBuf::from("/etc/ssh/ssh_known_hosts"),
+        PathBuf::from("/etc/ssh/ssh_known_hosts2"),
+    ])
+    .context("read known_hosts")
+}
+
+/// Refuse to go any further unless known_hosts vouches for the server.
+fn verify_host_key(
+    session: &Session,
+    known_hosts: &KnownHosts,
+    hostname: &str,
+    port: u16,
+) -> Result<()> {
+    let Some((blob, _)) = session.host_key() else {
+        bail!("server provided no host key");
     };
-
-    let home = home_dir().unwrap_or_else(|| PathBuf::from("/root"));
-    let kh_path = home.join(".ssh").join("known_hosts");
-
-    if !kh_path.exists() {
-        // No known_hosts file; accept (TOFU).
-        return Ok(());
-    }
-
-    let mut known = session.known_hosts().context("init known_hosts")?;
-    known
-        .read_file(&kh_path, KnownHostFileKind::OpenSSH)
-        .with_context(|| format!("read {}", kh_path.display()))?;
-
-    let host_str = if port == 22 {
-        hostname.to_string()
-    } else {
-        format!("[{hostname}]:{port}")
-    };
-    match known.check(&host_str, key_data) {
-        CheckResult::Match => Ok(()),
-        CheckResult::NotFound => {
-            // TOFU: key is new, we accept it silently.
-            Ok(())
-        }
-        CheckResult::Mismatch => Err(anyhow!(
-            "HOST KEY MISMATCH for {hostname}:{port} — possible MITM attack! \
-             Remove the old key from ~/.ssh/known_hosts to continue."
-        )),
-        CheckResult::Failure => Err(anyhow!("known_hosts check failed for {hostname}:{port}")),
-    }
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .context("system clock is before 1970")?
+        .as_secs();
+    known_hosts
+        .verify(hostname, port, blob, now)
+        .with_context(|| format!("verify host key of {hostname}:{port}"))
 }
 
 fn authenticate(

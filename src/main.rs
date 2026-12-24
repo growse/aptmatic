@@ -3,6 +3,7 @@ mod apt;
 mod cache;
 mod config;
 mod gather;
+mod hostkey;
 mod ssh;
 mod ui;
 
